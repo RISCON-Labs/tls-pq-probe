@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TLS 양자 이후(PQC) 혼합 키 교환·인증서 사슬 점검기</title>
+  <style>
+    :root { --bg: #0b0e14; --panel: #131822; --ink: #e6edf3; --muted: #8b949e; --ok: #2ea043; --bad: #f85149; --border: #262e3d; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif; background: var(--bg); color: var(--ink); line-height: 1.5; padding: 2rem 1.25rem; }
+    main { max-width: 1080px; margin: 0 auto; }
+    h1 { font-size: 1.5rem; margin: 0 0 0.4rem; }
+    p.sub { color: var(--muted); margin: 0 0 1.2rem; font-size: 0.94rem; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem; }
+    form, .row { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
+    input[type="text"] { flex: 1; min-width: 240px; padding: 0.65rem 0.85rem; border-radius: 6px; border: 1px solid var(--border); background: #0d1117; color: var(--ink); font-size: 0.95rem; }
+    button, label.btn { padding: 0.6rem 1.05rem; border-radius: 6px; border: 1px solid #388bfd; background: #1f6feb; color: #fff; font-weight: 600; cursor: pointer; font-size: 0.9rem; }
+    label.btn.sec { background: #161b22; border-color: var(--border); color: var(--ink); }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 4px; font-size: 0.8rem; font-weight: 600; }
+    .ok { background: rgba(46,160,67,0.18); color: #56d364; border: 1px solid rgba(46,160,67,0.4); }
+    .bad { background: rgba(248,81,73,0.18); color: #ff7b72; border: 1px solid rgba(248,81,73,0.4); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; margin-top: 0.75rem; }
+    th, td { text-align: left; padding: 0.55rem 0.6rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>TLS 양자 이후(PQC) 혼합 키 교환 · 인증서 사슬 점검기</h1>
+  <p class="sub">키 교환 표준: RFC 10024 X25519MLKEM768(FIPS 203) · 서명 표준: FIPS 204 ML-DSA / FIPS 205 SLH-DSA. <code>probe_server.py</code>로 띄우면 실시간 <code>/api/probe</code> 점검이 동작하며, 정적 열기에서는 <code>tls_pq_probe.py --json-out</code> 결과 파일을 불러와 표로 확인할 수 있습니다.</p>
+
+  <section class="card">
+    <form id="probe-form">
+      <input id="host-input" type="text" placeholder="점검할 공개 도메인 입력 (예: cloudflare.com)" required>
+      <button type="submit">실시간 점검</button>
+      <label class="btn sec" for="json-upload">JSON 보고서 열기</label>
+      <input id="json-upload" type="file" accept=".json,application/json" style="display:none;">
+    </form>
+    <div id="live-result" style="margin-top:0.9rem;"></div>
+  </section>
+
+  <section class="card">
+    <div class="row" style="justify-content:space-between;">
+      <strong>도메인 점검표</strong>
+      <span id="summary-pill" class="sub" style="margin:0;"></span>
+    </div>
+    <div style="overflow-x:auto;">
+      <table id="probe-table">
+        <thead>
+          <tr><th>도메인</th><th>TLS</th><th>키 교환 그룹</th><th>혼합 KEX</th><th>리프 공개키</th><th>인증서 서명</th><th>사슬</th><th>인증서 판정</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  let rows = [];
+  const tbody = document.querySelector("#probe-table tbody");
+  const summaryPill = document.getElementById("summary-pill");
+
+  function renderTable() {
+    tbody.textContent = "";
+    let pqCount = 0;
+    for (const r of rows) {
+      if (r.hybrid_pq_kex) pqCount++;
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td><code>${esc(r.host)}</code></td>
+        <td><code>${esc(r.protocol)}</code></td>
+        <td><code>${esc(r.negotiated_group)}</code></td>
+        <td><span class="badge ${r.hybrid_pq_kex ? 'ok' : 'bad'}">${esc(r.kex_verdict)}</span></td>
+        <td><code>${esc(r.leaf_pubkey)}</code></td>
+        <td><code>${esc(r.leaf_sigalg)}</code></td>
+        <td>${Number((r.chain || []).length)}단</td>
+        <td><span class="badge ${r.cert_chain_verdict === '버팀' ? 'ok' : 'bad'}">${esc(r.cert_chain_verdict)}</span></td>
+      `;
+      tbody.appendChild(tr);
+    }
+    summaryPill.textContent = rows.length
+      ? `총 ${rows.length}곳 · 혼합 키 교환(버팀) ${pqCount}곳 · 고전 전용(깨짐) ${rows.length - pqCount}곳`
+      : "아직 불러온 결과가 없습니다. 도메인을 점검하거나 --json-out 파일을 여세요.";
+  }
+
+  function renderDetail(r) {
+    const out = document.getElementById("live-result");
+    const chainHtml = (r.chain || []).map((c) =>
+      `<li>[${Number(c.depth)}] <code>${esc(c.subject)}</code> ← <code>${esc(c.issuer)}</code> | 공개키 <code>${esc(c.public_key)}</code>, 서명 <code>${esc(c.signature_algorithm)}</code> (<strong>${esc(c.verdict)}</strong>)</li>`
+    ).join("");
+    out.innerHTML = `<div><strong>${esc(r.host)}</strong> — 키 교환: <code>${esc(r.negotiated_group)}</code> (<span class="badge ${r.hybrid_pq_kex ? 'ok' : 'bad'}">${esc(r.kex_verdict)}</span>), 암호 스위트: <code>${esc(r.cipher)}</code></div><ul style="margin:0.5rem 0 0;padding-left:1.2rem;font-size:0.86rem;">${chainHtml}</ul>`;
+  }
+
+  document.getElementById("json-upload").addEventListener("change", async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    try {
+      const parsed = JSON.parse(await f.text());
+      rows = Array.isArray(parsed) ? parsed : [parsed];
+      renderTable();
+    } catch (_) {
+      document.getElementById("live-result").textContent = "올바른 JSON 보고서 파일이 아닙니다.";
+    }
+  });
+
+  document.getElementById("probe-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rawInput = document.getElementById("host-input").value.trim().toLowerCase();
+    const q = rawInput.replace(/^https?:\/\//, "").split("/")[0].replace(/[^a-z0-9.:_-]/g, "");
+    const out = document.getElementById("live-result");
+    try {
+      const resp = await fetch(`/api/probe?host=${encodeURIComponent(q)}`);
+      const r = await resp.json();
+      if (!resp.ok) throw new Error(r.error || "probe_failed");
+      renderDetail(r);
+      rows = [r, ...rows.filter((x) => x.host !== r.host)];
+      renderTable();
+    } catch (_) {
+      const hit = rows.find((x) => x.host === q);
+      if (hit) {
+        renderDetail(hit);
+        return;
+      }
+      out.textContent = "";
+      const span = document.createElement("span");
+      span.style.color = "var(--muted)";
+      span.append("실시간 /api/probe 서버에 연결할 수 없습니다. 로컬에서 ");
+      const code = document.createElement("code");
+      code.textContent = `python3 -I probe_server.py`;
+      span.append(code, " 를 띄우거나 ");
+      const code2 = document.createElement("code");
+      code2.textContent = `python3 -I tls_pq_probe.py ${q || "example.com"}`;
+      span.append(code2, " 로 직접 조회하세요.");
+      out.appendChild(span);
+    }
+  });
+
+  renderTable();
+</script>
+</body>
+</html>
