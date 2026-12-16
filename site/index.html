@@ -97,7 +97,7 @@
     const chainHtml = (r.chain || []).map((c) =>
       `<li>[${Number(c.depth)}] <code>${esc(c.subject)}</code> ← <code>${esc(c.issuer)}</code> | 공개키 <code>${esc(c.public_key)}</code>, 서명 <code>${esc(c.signature_algorithm)}</code> (<strong>${esc(c.verdict)}</strong>)</li>`
     ).join("");
-    out.innerHTML = `<div><strong>${esc(r.host)}</strong> — 키 교환: <code>${esc(r.negotiated_group)}</code> (<span class="badge ${r.hybrid_pq_kex ? 'ok' : 'bad'}">${esc(r.kex_verdict)}</span>), 암호 스위트: <code>${esc(r.cipher)}</code></div><ul style="margin:0.5rem 0 0;padding-left:1.2rem;font-size:0.86rem;">${chainHtml}</ul>`;
+    out.innerHTML = `<div><strong>${esc(r.host)}</strong> · 키 교환: <code>${esc(r.negotiated_group)}</code> (<span class="badge ${r.hybrid_pq_kex ? 'ok' : 'bad'}">${esc(r.kex_verdict)}</span>), 암호 스위트: <code>${esc(r.cipher)}</code></div><ul style="margin:0.5rem 0 0;padding-left:1.2rem;font-size:0.86rem;">${chainHtml}</ul>`;
   }
 
   document.getElementById("json-upload").addEventListener("change", async (e) => {

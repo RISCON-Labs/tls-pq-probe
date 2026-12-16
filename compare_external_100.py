@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Compare tls-pq-probe against independent Go crypto/tls stack across >=105 live domains."""
+"""Compare tls-pq-probe against the independent Go crypto/tls stack across public domains."""
 from __future__ import annotations
 
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tls_pq_probe import RISCON_LIVE_HOSTS, probe_host, render_markdown_table
+from tls_pq_probe import load_domains_file, probe_host, render_markdown_table
 
-# 82 well-known public HTTPS endpoints (combined with 28 RISCON endpoints = 110 targets)
+# 82 well-known public HTTPS endpoints (optionally combined with --domains-file targets)
 EXTERNAL_PUBLIC_HOSTS: tuple[str, ...] = (
     "cloudflare.com", "www.cloudflare.com", "pq.cloudflareresearch.com", "1.1.1.1",
     "blog.cloudflare.com", "developers.cloudflare.com", "radar.cloudflare.com", "workers.cloudflare.com",
@@ -47,31 +49,59 @@ def _norm_pk_family(s: str) -> str:
     return u
 
 
-def main() -> int:
-    if len(sys.argv) < 3:
-        print("Usage: compare_external_100.py <go_oracle_bin> <out_dir>", file=sys.stderr)
-        return 1
-    go_oracle_bin = Path(sys.argv[1])
-    out_dir = Path(sys.argv[2])
+def build_target_hosts(domains_file: Path | None = None) -> tuple[list[str], list[str]]:
+    """Return (custom_hosts, deduplicated_all_hosts)."""
+    custom_hosts = load_domains_file(domains_file) if domains_file else []
+    seen: set[str] = set()
+    all_hosts: list[str] = []
+    for h in (*custom_hosts, *EXTERNAL_PUBLIC_HOSTS):
+        if h not in seen:
+            seen.add(h)
+            all_hosts.append(h)
+    return custom_hosts, all_hosts
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="Compare tls-pq-probe against the independent Go crypto/tls oracle.",
+    )
+    ap.add_argument("go_oracle_bin", help="Path to built oracle_go binary")
+    ap.add_argument("out_dir", help="Output directory for JSON and Markdown reports")
+    ap.add_argument("--domains-file", help="Optional JSON or newline-delimited extra domains file")
+    ap.add_argument(
+        "--min-reachable",
+        type=int,
+        default=None,
+        help="Minimum number of targets reachable by both tools for exit 0 (default: 80%% of targets)",
+    )
+    args = ap.parse_args(argv)
+
+    go_oracle_bin = Path(args.go_oracle_bin)
+    out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    all_hosts = list(RISCON_LIVE_HOSTS) + [h for h in EXTERNAL_PUBLIC_HOSTS if h not in RISCON_LIVE_HOSTS]
+    domains_path = Path(args.domains_file) if args.domains_file else None
+    custom_hosts, all_hosts = build_target_hosts(domains_path)
+    min_reachable = args.min_reachable if args.min_reachable is not None else max(1, int(len(all_hosts) * 0.8))
 
     # 1. Probe with tls-pq-probe
-    from concurrent.futures import ThreadPoolExecutor, as_completed
     ours_by_host: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=12) as pool:
         futs = {pool.submit(probe_host, h): h for h in all_hosts}
         for fut in as_completed(futs):
             ours_by_host[futs[fut]] = fut.result()
 
-    riscon_rows = [ours_by_host[h] for h in RISCON_LIVE_HOSTS]
-    (out_dir / "riscon_28_results.json").write_text(json.dumps(riscon_rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (out_dir / "riscon_28_table.md").write_text(render_markdown_table(riscon_rows), encoding="utf-8")
+    all_rows = [ours_by_host[h] for h in all_hosts]
+    (out_dir / "all_results.json").write_text(json.dumps(all_rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "all_table.md").write_text(render_markdown_table(all_rows), encoding="utf-8")
 
-    # Also embed snapshot JS for local preview site
-    snap_js = Path(__file__).resolve().parent / "site" / "riscon-snapshot.js"
-    snap_js.write_text("window.RISCON_TLS_SNAPSHOT = " + json.dumps(riscon_rows, ensure_ascii=False) + ";\n", encoding="utf-8")
+    custom_rows = [ours_by_host[h] for h in custom_hosts]
+    if custom_rows:
+        (out_dir / "custom_domains_results.json").write_text(
+            json.dumps(custom_rows, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        (out_dir / "custom_domains_table.md").write_text(render_markdown_table(custom_rows), encoding="utf-8")
 
     # 2. Probe with independent Go crypto/tls oracle
     go_raw = subprocess.check_output([str(go_oracle_bin), *all_hosts], text=True)
@@ -89,8 +119,8 @@ def main() -> int:
         if not (o["reachable"] and g["reachable"]):
             continue
         both_reachable += 1
-        pq_same = (bool(o["hybrid_pq_kex"]) == bool(g["hybrid_pq"]))
-        pk_same = (_norm_pk_family(o["leaf_pubkey"]) == _norm_pk_family(g["leaf_pubkey_alg"]))
+        pq_same = bool(o["hybrid_pq_kex"]) == bool(g["hybrid_pq"])
+        pk_same = _norm_pk_family(o["leaf_pubkey"]) == _norm_pk_family(g["leaf_pubkey_alg"])
         if pq_same:
             hybrid_pq_agree += 1
         if pk_same:
@@ -106,20 +136,21 @@ def main() -> int:
 
     summary = {
         "total_targets": len(all_hosts),
-        "riscon_targets": len(RISCON_LIVE_HOSTS),
-        "riscon_reachable": sum(1 for r in riscon_rows if r["reachable"]),
-        "riscon_hybrid_pq_kex_count": sum(1 for r in riscon_rows if r["hybrid_pq_kex"]),
-        "riscon_classical_only_hosts": [r["host"] for r in riscon_rows if r["reachable"] and not r["hybrid_pq_kex"]],
+        "custom_targets": len(custom_rows),
+        "custom_reachable": sum(1 for r in custom_rows if r["reachable"]),
+        "custom_hybrid_pq_kex_count": sum(1 for r in custom_rows if r["hybrid_pq_kex"]),
+        "custom_classical_only_hosts": [r["host"] for r in custom_rows if r["reachable"] and not r["hybrid_pq_kex"]],
         "both_tools_reachable_count": both_reachable,
+        "min_reachable_threshold": min_reachable,
         "hybrid_pq_support_agreement_count": hybrid_pq_agree,
         "hybrid_pq_support_agreement_rate": round(hybrid_pq_agree / max(1, both_reachable), 6),
         "leaf_pubkey_family_agreement_count": leaf_pk_agree,
         "leaf_pubkey_family_agreement_rate": round(leaf_pk_agree / max(1, both_reachable), 6),
         "discrepancies": discrepancies[:15],
     }
-    (out_dir / "comparison_100plus_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "comparison_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False))
-    return 0 if both_reachable >= 100 else 1
+    return 0 if both_reachable >= min_reachable else 1
 
 
 if __name__ == "__main__":

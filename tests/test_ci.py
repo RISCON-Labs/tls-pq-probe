@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+import compare_external_100  # noqa: E402
 import probe_server  # noqa: E402
 import tls_pq_probe  # noqa: E402
 
@@ -67,6 +68,21 @@ class TestTlsPqProbe(unittest.TestCase):
         self.assertIn("example.invalid", md)
         self.assertIn("X25519MLKEM768", md)
         self.assertIn("지원", md)
+
+    def test_compare_external_target_assembly_and_pk_norm(self):
+        self.assertEqual(compare_external_100._norm_pk_family("EC-P256"), "ECDSA")
+        self.assertEqual(compare_external_100._norm_pk_family("rsaEncryption"), "RSA")
+        self.assertEqual(compare_external_100._norm_pk_family("Ed25519"), "ED25519")
+        custom_none, all_default = compare_external_100.build_target_hosts(None)
+        self.assertEqual(custom_none, [])
+        self.assertEqual(len(all_default), len(compare_external_100.EXTERNAL_PUBLIC_HOSTS))
+        with tempfile.TemporaryDirectory() as td:
+            df = Path(td) / "extra.json"
+            df.write_text(json.dumps({"domains": ["example.com", "cloudflare.com"]}), encoding="utf-8")
+            custom, combined = compare_external_100.build_target_hosts(df)
+            self.assertEqual(custom, ["example.com", "cloudflare.com"])
+            self.assertEqual(combined[0], "example.com")
+            self.assertEqual(len(combined), len(all_default) + 1)
 
     def test_go_oracle_compiles(self):
         res = subprocess.run(
