@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Compare tls-pq-probe against the independent Go crypto/tls stack across public domains."""
+"""Compare tls-pq-probe against the independent Go crypto/tls stack across 82 default public domains.
+
+Retains the legacy `_100` filename for CLI and test compatibility; additional targets can be supplied via
+`--domains-file`.
+"""
 from __future__ import annotations
 
 import argparse
@@ -63,7 +67,10 @@ def build_target_hosts(domains_file: Path | None = None) -> tuple[list[str], lis
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="Compare tls-pq-probe against the independent Go crypto/tls oracle.",
+        description=(
+            "Compare tls-pq-probe against the independent Go crypto/tls oracle across "
+            "82 default public HTTPS hosts (plus optional --domains-file entries)."
+        ),
     )
     ap.add_argument("go_oracle_bin", help="Path to built oracle_go binary")
     ap.add_argument("out_dir", help="Output directory for JSON and Markdown reports")
